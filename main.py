@@ -117,4 +117,85 @@ def process_message(msg):
                 t1 = time.perf_counter()
                 send_nowtab_list_menu(sender)
                 print(f"TIMING send_list_menu: {time.perf_counter() - t1:.2f}s", flush=True)
-                print(f
+                print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
+                return
+
+            t1 = time.perf_counter()
+            reply = ask_ai(sender, raw_text)
+            print(f"TIMING ask_ai: {time.perf_counter() - t1:.2f}s", flush=True)
+
+        elif msg_type == "interactive":
+            interactive = msg.get("interactive", {})
+            itype = interactive.get("type")
+
+            if itype == "list_reply":
+                row = interactive.get("list_reply", {})
+                prompt = (
+                    f"User selected '{row.get('title')}' ({row.get('id')}). "
+                    "Explain this clearly with one-time setup range (₹10,000–₹20,000 if asked/relevant) "
+                    "and give a clear next step to book a demo."
+                )
+            elif itype == "button_reply":
+                btn = interactive.get("button_reply", {})
+                prompt = (
+                    f"User tapped '{btn.get('title')}' ({btn.get('id')}). "
+                    "Explain this clearly and give a clear next step to book a demo."
+                )
+            else:
+                prompt = "User interacted with menu. Show brief options."
+
+            t1 = time.perf_counter()
+            reply = ask_ai(sender, prompt)
+            print(f"TIMING ask_ai_interactive: {time.perf_counter() - t1:.2f}s", flush=True)
+
+        elif msg_type == "audio":
+            t1 = time.perf_counter()
+            audio_bytes, mime = download_media(msg["audio"]["id"])
+            print(f"TIMING download_media: {time.perf_counter() - t1:.2f}s", flush=True)
+            t2 = time.perf_counter()
+            reply = ask_ai_audio(sender, audio_bytes, mime)
+            print(f"TIMING ask_ai_audio: {time.perf_counter() - t2:.2f}s", flush=True)
+
+        else:
+            reply = "Please send a text message, voice note, or select an option from the menu."
+
+        t3 = time.perf_counter()
+        send_text_message(sender, reply)
+        print(f"TIMING send_text_message: {time.perf_counter() - t3:.2f}s", flush=True)
+        print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
+    except Exception as e:
+        print("error:", repr(e), flush=True)
+
+
+@app.route("/webhook", methods=["POST"])
+def handle_message():
+    body = request.get_json(silent=True) or {}
+    print("Incoming:", body, flush=True)
+
+    try:
+        value = body["entry"][0]["changes"][0]["value"]
+        messages = value.get("messages")
+
+        if messages:
+            msg = messages[0]
+            msg_id = msg.get("id")
+
+            with seen_lock:
+                if msg_id in seen_ids:
+                    print("duplicate, skip", flush=True)
+                    return jsonify({"status": "ok"}), 200
+                seen_ids.add(msg_id)
+                if len(seen_ids) > 1000:
+                    seen_ids.clear()
+                    seen_ids.add(msg_id)
+
+            threading.Thread(target=process_message, args=(msg,), daemon=True).start()
+    except Exception as e:
+        print("error:", repr(e), flush=True)
+
+    return jsonify({"status": "ok"}), 200
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "8080"))
+    app.run(host="0.0.0.0", port=port)
