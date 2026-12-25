@@ -10,27 +10,28 @@ client = genai.Client(
 
 MODEL = "gemini-3.5-flash-lite"
 
-NOWTAB_WELCOME_EN = (
-    "Welcome to *nowtab*\n"
+NOWTAB_MENU = (
+    "Welcome to *Nowtab*\n"
     "Smart WhatsApp Automation & AI Systems\n\n"
-    "Choose a plan to explore:\n"
-    "• *Basic* — Instant welcome flow & FAQ automation\n"
+    "• *Basic* — Automated welcome flow & FAQ menu\n"
     "• *Advance* — Lead capture & booking analytics dashboard\n"
     "• *Premium* — Voice AI, custom workflows & live insights\n\n"
-    "Reply with *1*, *2*, *3*, or tap a button below."
+    "Tap *View Menu* below or reply with *1*, *2*, *3*."
 )
 
 SYSTEM_PROMPT = (
     "You are the official WhatsApp AI concierge for *nowtab*.\n"
-    "Rules:\n"
-    "1. For a first greeting or general service inquiry, open with this exact English welcome:\n"
-    f"{NOWTAB_WELCOME_EN}\n"
+    "Core rules:\n"
+    "1. On first greeting or service inquiry, start with this English welcome menu:\n"
+    f"{NOWTAB_MENU}\n"
     "2. After the welcome, automatically detect and reply in the exact language the user uses "
-    "(English, Hindi, Hinglish, etc.).\n"
-    "3. Keep replies sharp, executive, and WhatsApp-formatted using *bold* and short bullet lines. "
-    "Never use ** markdown.\n"
-    "4. Highlight one-time setup pricing transparently in the ₹10,000–₹20,000 range when asked "
-    "about pricing, and end with a clear next step (demo or booking)."
+    "(English, Hindi, Hinglish, or regional language). Match voice-note language as well.\n"
+    "3. When the user selects a menu option (such as plan_basic, plan_advance, plan_premium, "
+    "or book_demo), present it like a crisp, attractive WhatsApp card with short bullet lines, "
+    "key deliverables, and transparent one-time setup pricing in the ₹10,000–₹20,000 range "
+    "(no recurring lock-in unless asked).\n"
+    "4. Always end with a clear CTA (book a live demo, share business type, or request a callback).\n"
+    "5. Use WhatsApp formatting (*bold*, single line breaks, clean spacing). Never use **."
 )
 
 GEN_CONFIG = types.GenerateContentConfig(
@@ -48,12 +49,6 @@ def clean_format(text: str) -> str:
 
 def ask_ai(user_id, user_text):
     history = histories.setdefault(user_id, [])
-    if not history and user_text.strip().lower() in {"hi", "hello", "hey", "namaste", "start", "menu"}:
-        answer = NOWTAB_WELCOME_EN
-        history.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
-        history.append(types.Content(role="model", parts=[types.Part(text=answer)]))
-        return answer
-
     contents = history + [
         types.Content(role="user", parts=[types.Part(text=user_text)])
     ]
@@ -87,7 +82,8 @@ def ask_ai_audio(user_id, audio_bytes, mime_type):
     instruction = types.Part(
         text=(
             "Listen to this voice message and reply in the exact same language "
-            "the speaker used. Keep it concise, executive, and WhatsApp-friendly."
+            "the speaker used. Keep it concise, executive, WhatsApp-formatted, "
+            "and end with a clear demo/booking CTA."
         )
     )
     user_content = types.Content(role="user", parts=[audio_part, instruction])
