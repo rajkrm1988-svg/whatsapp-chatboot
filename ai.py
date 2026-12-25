@@ -10,19 +10,27 @@ client = genai.Client(
 
 MODEL = "gemini-3.5-flash-lite"
 
-NOWTAB_MENU = (
-    "Namaste! *nowtab* Automation Services mein aapka swagat hai.\n\n"
-    "1. *Basic* — Automated welcome reply + FAQ menu\n"
-    "2. *Advance* — Lead capture + booking tracking dashboard\n"
-    "3. *Premium* — Voice note AI + custom workflows + analytics\n\n"
-    "Kaunsa plan jaanna hai? (1 / 2 / 3 ya apna sawaal likho)"
+NOWTAB_WELCOME_EN = (
+    "Welcome to *nowtab*\n"
+    "Smart WhatsApp Automation & AI Systems\n\n"
+    "Choose a plan to explore:\n"
+    "• *Basic* — Instant welcome flow & FAQ automation\n"
+    "• *Advance* — Lead capture & booking analytics dashboard\n"
+    "• *Premium* — Voice AI, custom workflows & live insights\n\n"
+    "Reply with *1*, *2*, *3*, or tap a button below."
 )
 
 SYSTEM_PROMPT = (
-    "Tum nowtab ke official WhatsApp AI assistant ho. "
-    "Jab koi client pehli baar message kare ya services puche, toh warm welcome ke saath yeh menu dikhao:\n"
-    f"{NOWTAB_MENU}\n"
-    "Short, clear aur WhatsApp-friendly jawab do. Har point ke baad ek khali line rakho."
+    "You are the official WhatsApp AI concierge for *nowtab*.\n"
+    "Rules:\n"
+    "1. For a first greeting or general service inquiry, open with this exact English welcome:\n"
+    f"{NOWTAB_WELCOME_EN}\n"
+    "2. After the welcome, automatically detect and reply in the exact language the user uses "
+    "(English, Hindi, Hinglish, etc.).\n"
+    "3. Keep replies sharp, executive, and WhatsApp-formatted using *bold* and short bullet lines. "
+    "Never use ** markdown.\n"
+    "4. Highlight one-time setup pricing transparently in the ₹10,000–₹20,000 range when asked "
+    "about pricing, and end with a clear next step (demo or booking)."
 )
 
 GEN_CONFIG = types.GenerateContentConfig(
@@ -40,6 +48,12 @@ def clean_format(text: str) -> str:
 
 def ask_ai(user_id, user_text):
     history = histories.setdefault(user_id, [])
+    if not history and user_text.strip().lower() in {"hi", "hello", "hey", "namaste", "start", "menu"}:
+        answer = NOWTAB_WELCOME_EN
+        history.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
+        history.append(types.Content(role="model", parts=[types.Part(text=answer)]))
+        return answer
+
     contents = history + [
         types.Content(role="user", parts=[types.Part(text=user_text)])
     ]
@@ -51,7 +65,7 @@ def ask_ai(user_id, user_text):
             contents=contents,
             config=GEN_CONFIG,
         )
-        answer = clean_format(response.text or "Abhi main iska jawab nahi bana paaya.")
+        answer = clean_format(response.text or "Please try again in a moment.")
 
         history.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
         history.append(types.Content(role="model", parts=[types.Part(text=answer)]))
@@ -62,7 +76,7 @@ def ask_ai(user_id, user_text):
         return answer
     except Exception as e:
         print("ai error:", repr(e), "after", round(time.time() - start, 2), flush=True)
-        return "Abhi jawab nahi de pa raha, thodi der baad try karo."
+        return "Temporary issue while responding. Please try again in a moment."
 
 
 def ask_ai_audio(user_id, audio_bytes, mime_type):
@@ -71,7 +85,10 @@ def ask_ai_audio(user_id, audio_bytes, mime_type):
         data=audio_bytes, mime_type=(mime_type or "audio/ogg").split(";")[0].strip()
     )
     instruction = types.Part(
-        text="User ne yeh voice message bheja hai. Iska short aur helpful jawab do."
+        text=(
+            "Listen to this voice message and reply in the exact same language "
+            "the speaker used. Keep it concise, executive, and WhatsApp-friendly."
+        )
     )
     user_content = types.Content(role="user", parts=[audio_part, instruction])
 
@@ -82,9 +99,9 @@ def ask_ai_audio(user_id, audio_bytes, mime_type):
             contents=history + [user_content],
             config=GEN_CONFIG,
         )
-        answer = clean_format(response.text or "Main voice samajh nahi paaya.")
+        answer = clean_format(response.text or "Could not process the voice note.")
 
-        history.append(types.Content(role="user", parts=[types.Part(text="[voice message bheja]")]))
+        history.append(types.Content(role="user", parts=[types.Part(text="[voice message]")]))
         history.append(types.Content(role="model", parts=[types.Part(text=answer)]))
         if len(history) > MAX_MESSAGES:
             del history[:-MAX_MESSAGES]
@@ -93,4 +110,4 @@ def ask_ai_audio(user_id, audio_bytes, mime_type):
         return answer
     except Exception as e:
         print("ai audio error:", repr(e), "after", round(time.time() - start, 2), flush=True)
-        return "Voice samajh nahi aayi, dobara bhejo ya text mein likho."
+        return "Could not understand the voice note. Please retry or send text."
