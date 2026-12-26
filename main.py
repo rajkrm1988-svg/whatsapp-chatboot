@@ -74,7 +74,7 @@ def _set_lang(sender: str, lang: str):
 def send_language_welcome(to_number: str):
     sections = [
         {
-            "title": "Select Language / भाषा चुनें",
+            "title": "Language / भाषा",
             "rows": [
                 {
                     "id": "lang_hi",
