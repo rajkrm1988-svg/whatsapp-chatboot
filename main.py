@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, jsonify, request
 
 from ai import ask_ai, ask_ai_audio
-from whatsapp import download_media, send_reply_buttons, send_text_message
+from whatsapp import download_media, send_list_menu, send_text_message
 
 app = Flask(__name__)
 
@@ -72,18 +72,34 @@ def _set_lang(sender: str, lang: str):
 
 
 def send_language_welcome(to_number: str):
-    send_reply_buttons(
+    sections = [
+        {
+            "title": "Select Language / भाषा चुनें",
+            "rows": [
+                {
+                    "id": "lang_hi",
+                    "title": "1 - Hindi",
+                    "description": "हिंदी / Hinglish mein baat karein",
+                },
+                {
+                    "id": "lang_en",
+                    "title": "2 - English",
+                    "description": "Continue in English",
+                },
+            ],
+        }
+    ]
+    send_list_menu(
         to=to_number,
+        header_text="Welcome to ABC Clinic",
         body_text=(
-            "Welcome to *ABC Clinic*\n"
-            "Please select your preferred language:\n"
-            "कृपया अपनी भाषा चुनें:"
+            "Welcome to *ABC Clinic*.\n"
+            "Please choose your preferred language from the menu below.\n"
+            "कृपया नीचे दिए गए मेनू से अपनी भाषा चुनें।"
         ),
-        buttons=[
-            ("lang_hi", "1 - Hindi"),
-            ("lang_en", "2 - English"),
-        ],
-        footer_text="ABC Clinic • Language",
+        button_text="Choose Language",
+        sections=sections,
+        footer_text="ABC Clinic • Language Selection",
     )
 
 
@@ -96,21 +112,59 @@ def send_main_menu(to_number: str, lang: str):
             "2 - Enquiry\n"
             "3 - Status"
         )
+        rows = [
+            {
+                "id": "menu_appointment",
+                "title": "1 - Appointment",
+                "description": "Doctor slot book karein",
+            },
+            {
+                "id": "menu_enquiry",
+                "title": "2 - Enquiry",
+                "description": "Timings, fees aur services",
+            },
+            {
+                "id": "menu_status",
+                "title": "3 - Status",
+                "description": "Appointment status check (DB soon)",
+            },
+        ]
+        button_text = "Open Menu"
     else:
         body = (
             "*ABC Clinic — Main Menu*\n"
-            "Please choose an option:\n"
+            "Please select an option:\n"
             "1 - Appointment\n"
             "2 - Enquiry\n"
             "3 - Status"
         )
+        rows = [
+            {
+                "id": "menu_appointment",
+                "title": "1 - Appointment",
+                "description": "Book a doctor consultation",
+            },
+            {
+                "id": "menu_enquiry",
+                "title": "2 - Enquiry",
+                "description": "Timings, doctors & services",
+            },
+            {
+                "id": "menu_status",
+                "title": "3 - Status",
+                "description": "Booking status (DB soon)",
+            },
+        ]
+        button_text = "View Menu"
 
-    buttons = [
-        ("menu_appointment", "1 - Appointment"),
-        ("menu_enquiry", "2 - Enquiry"),
-        ("menu_status", "3 - Status"),
-    ]
-    send_reply_buttons(to=to_number, body_text=body, buttons=buttons, footer_text="ABC Clinic • Menu")
+    send_list_menu(
+        to=to_number,
+        header_text="ABC Clinic Services",
+        body_text=body,
+        button_text=button_text,
+        sections=[{"title": "Main Menu", "rows": rows}],
+        footer_text="ABC Clinic • Select 1, 2, or 3",
+    )
 
 
 def get_appointment_status_stub(sender: str, lang: str) -> str:
@@ -158,9 +212,32 @@ def process_message(msg: dict):
 
         if msg_type == "interactive":
             interactive = msg.get("interactive", {})
-            if interactive.get("type") == "button_reply":
-                btn_id = (interactive.get("button_reply") or {}).get("id", "")
+            itype = interactive.get("type")
 
+            if itype == "list_reply":
+                row_id = (interactive.get("list_reply") or {}).get("id", "")
+                if row_id == "lang_hi":
+                    _set_lang(sender, "hi")
+                    send_main_menu(sender, "hi")
+                    return
+                if row_id == "lang_en":
+                    _set_lang(sender, "en")
+                    send_main_menu(sender, "en")
+                    return
+
+                active_lang = lang or "en"
+                if row_id == "menu_appointment":
+                    _handle_menu_action(sender, "appointment", active_lang)
+                    return
+                if row_id == "menu_enquiry":
+                    _handle_menu_action(sender, "enquiry", active_lang)
+                    return
+                if row_id == "menu_status":
+                    _handle_menu_action(sender, "status", active_lang)
+                    return
+
+            elif itype == "button_reply":
+                btn_id = (interactive.get("button_reply") or {}).get("id", "")
                 if btn_id == "lang_hi":
                     _set_lang(sender, "hi")
                     send_main_menu(sender, "hi")
@@ -168,17 +245,6 @@ def process_message(msg: dict):
                 if btn_id == "lang_en":
                     _set_lang(sender, "en")
                     send_main_menu(sender, "en")
-                    return
-
-                active_lang = lang or "en"
-                if btn_id == "menu_appointment":
-                    _handle_menu_action(sender, "appointment", active_lang)
-                    return
-                if btn_id == "menu_enquiry":
-                    _handle_menu_action(sender, "enquiry", active_lang)
-                    return
-                if btn_id == "menu_status":
-                    _handle_menu_action(sender, "status", active_lang)
                     return
 
         if msg_type == "text":
@@ -230,9 +296,9 @@ def process_message(msg: dict):
 
         else:
             msg_text = (
-                "Kripya text, voice note, ya menu buttons ka use karein."
+                "Kripya text, voice note, ya menu ka use karein."
                 if lang == "hi"
-                else "Please send a text message, voice note, or use the menu buttons."
+                else "Please send a text message, voice note, or select from the menu."
             )
             send_text_message(sender, msg_text)
 
