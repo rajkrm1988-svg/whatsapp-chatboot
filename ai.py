@@ -9,7 +9,7 @@ API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 if not API_KEY:
     raise RuntimeError("GEMINI_API_KEY environment variable is missing")
 
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 MAX_OUTPUT_TOKENS = int(os.environ.get("GEMINI_MAX_OUTPUT_TOKENS", "700"))
 MAX_HISTORY_MESSAGES = 10
 MAX_TRACKED_USERS = 2000
