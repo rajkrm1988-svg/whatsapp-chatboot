@@ -1,89 +1,249 @@
+import hashlib
+import hmac
 import os
-import time
 import threading
-import requests
-from flask import Flask, request, jsonify
+import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from flask import Flask, jsonify, request
+
 from ai import ask_ai, ask_ai_audio
-from whatsapp import download_media, send_text_message
+from whatsapp import download_media, send_reply_buttons, send_text_message
 
 app = Flask(__name__)
 
-VERIFY_TOKEN = os.environ["VERIFY_TOKEN"]
-WHATSAPP_TOKEN = os.environ["WHATSAPP_TOKEN"]
-PHONE_NUMBER_ID = os.environ["PHONE_NUMBER_ID"]
+VERIFY_TOKEN = os.environ.get("VERIFY_TOKEN", "").strip()
+APP_SECRET = os.environ.get("APP_SECRET", "").strip()
+MAX_WORKERS = int(os.environ.get("WEBHOOK_WORKERS", "8"))
+MAX_SEEN_IDS = 5000
 
-seen_ids = set()
+executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+
+seen_ids: OrderedDict[str, None] = OrderedDict()
 seen_lock = threading.Lock()
-welcomed_users = set()
-welcome_lock = threading.Lock()
 
-GREETING_TRIGGERS = {"hi", "hello", "hey", "namaste", "start", "menu"}
+user_state: dict[str, dict] = {}
+state_lock = threading.Lock()
+
+GREETING_TRIGGERS = {"hi", "hello", "hey", "namaste", "start", "menu", "language", "lang"}
 
 
-def send_nowtab_list_menu(to_number: str):
-    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": to_number,
-        "type": "interactive",
-        "interactive": {
-            "type": "list",
-            "header": {"type": "text", "text": "Welcome to nowtab"},
-            "body": {
-                "text": (
-                    "Smart WhatsApp Automation & AI Systems.\n"
-                    "Tap below to explore our plans or book a demo."
-                )
-            },
-            "footer": {"text": "nowtab • Select an option"},
-            "action": {
-                "button": "View Menu",
-                "sections": [
-                    {
-                        "title": "Automation Plans",
-                        "rows": [
-                            {
-                                "id": "plan_basic",
-                                "title": "Basic Plan",
-                                "description": "Instant welcome flow & FAQ replies",
-                            },
-                            {
-                                "id": "plan_advance",
-                                "title": "Advance Plan",
-                                "description": "Lead capture & booking analytics",
-                            },
-                            {
-                                "id": "plan_premium",
-                                "title": "Premium Plan",
-                                "description": "Voice AI, workflows & live insights",
-                            },
-                        ],
-                    },
-                    {
-                        "title": "Next Step",
-                        "rows": [
-                            {
-                                "id": "book_demo",
-                                "title": "Book Live Demo",
-                                "description": "See nowtab in action for your business",
-                            },
-                        ],
-                    },
-                ],
-            },
-        },
-    }
-    resp = requests.post(url, headers=headers, json=payload, timeout=15)
-    print("list menu status:", resp.status_code, resp.text, flush=True)
+def _verify_signature(raw_body: bytes, signature_header: str) -> bool:
+    if not APP_SECRET:
+        return True
+    if not signature_header or not signature_header.startswith("sha256="):
+        return False
+    expected = hmac.new(
+        APP_SECRET.encode("utf-8"),
+        raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    provided = signature_header.split("=", 1)[1].strip()
+    return hmac.compare_digest(expected, provided)
+
+
+def _mark_seen(msg_id: str | None) -> bool:
+    if not msg_id:
+        return True
+    with seen_lock:
+        if msg_id in seen_ids:
+            return False
+        seen_ids[msg_id] = None
+        seen_ids.move_to_end(msg_id)
+        while len(seen_ids) > MAX_SEEN_IDS:
+            seen_ids.popitem(last=False)
+        return True
+
+
+def _get_state(sender: str) -> dict:
+    with state_lock:
+        st = user_state.get(sender)
+        if st is None:
+            st = {"lang": None, "welcomed": False}
+            user_state[sender] = st
+        return st
+
+
+def _set_lang(sender: str, lang: str):
+    with state_lock:
+        st = user_state.setdefault(sender, {"lang": None, "welcomed": False})
+        st["lang"] = lang
+        st["welcomed"] = True
+
+
+def send_language_welcome(to_number: str):
+    send_reply_buttons(
+        to=to_number,
+        body_text=(
+            "Welcome to *ABC Clinic*\n"
+            "Please select your preferred language:\n"
+            "कृपया अपनी भाषा चुनें:"
+        ),
+        buttons=[
+            ("lang_hi", "1 - Hindi"),
+            ("lang_en", "2 - English"),
+        ],
+        footer_text="ABC Clinic • Language",
+    )
+
+
+def send_main_menu(to_number: str, lang: str):
+    if lang == "hi":
+        body = (
+            "*ABC Clinic — Main Menu*\n"
+            "Kripya option chunein:\n"
+            "1 - Appointment\n"
+            "2 - Enquiry\n"
+            "3 - Status"
+        )
+    else:
+        body = (
+            "*ABC Clinic — Main Menu*\n"
+            "Please choose an option:\n"
+            "1 - Appointment\n"
+            "2 - Enquiry\n"
+            "3 - Status"
+        )
+
+    buttons = [
+        ("menu_appointment", "1 - Appointment"),
+        ("menu_enquiry", "2 - Enquiry"),
+        ("menu_status", "3 - Status"),
+    ]
+    send_reply_buttons(to=to_number, body_text=body, buttons=buttons, footer_text="ABC Clinic • Menu")
+
+
+def get_appointment_status_stub(sender: str, lang: str) -> str:
+    if lang == "hi":
+        return (
+            "*3 - Appointment Status*\n"
+            "Live database integration abhi pending hai.\n"
+            "Kripya apna *Booking ID* ya *Registered Mobile Number* bhejein, "
+            "humari team check karke update degi."
+        )
+    return (
+        "*3 - Appointment Status*\n"
+        "Live database integration is scheduled for the next phase.\n"
+        "Please share your *Booking ID* or *Registered Phone Number* so our desk can assist."
+    )
+
+
+def _handle_menu_action(sender: str, action: str, lang: str):
+    if action == "appointment":
+        prompt = (
+            "User selected 1 - Appointment. Ask clearly for Patient Name, preferred date/time, "
+            "and department/doctor to book an appointment."
+        )
+        send_text_message(sender, ask_ai(sender, prompt, lang=lang))
+    elif action == "enquiry":
+        prompt = (
+            "User selected 2 - Enquiry. Share helpful clinic enquiry guidance (timings, "
+            "consultations, general info) and ask what they need."
+        )
+        send_text_message(sender, ask_ai(sender, prompt, lang=lang))
+    elif action == "status":
+        send_text_message(sender, get_appointment_status_stub(sender, lang))
+
+
+def process_message(msg: dict):
+    t0 = time.perf_counter()
+    try:
+        sender = msg.get("from")
+        if not sender:
+            return
+
+        msg_type = msg.get("type")
+        state = _get_state(sender)
+        lang = state.get("lang")
+
+        if msg_type == "interactive":
+            interactive = msg.get("interactive", {})
+            if interactive.get("type") == "button_reply":
+                btn_id = (interactive.get("button_reply") or {}).get("id", "")
+
+                if btn_id == "lang_hi":
+                    _set_lang(sender, "hi")
+                    send_main_menu(sender, "hi")
+                    return
+                if btn_id == "lang_en":
+                    _set_lang(sender, "en")
+                    send_main_menu(sender, "en")
+                    return
+
+                active_lang = lang or "en"
+                if btn_id == "menu_appointment":
+                    _handle_menu_action(sender, "appointment", active_lang)
+                    return
+                if btn_id == "menu_enquiry":
+                    _handle_menu_action(sender, "enquiry", active_lang)
+                    return
+                if btn_id == "menu_status":
+                    _handle_menu_action(sender, "status", active_lang)
+                    return
+
+        if msg_type == "text":
+            raw_text = ((msg.get("text") or {}).get("body") or "").strip()
+            normalized = raw_text.lower()
+
+            if not state.get("welcomed") or normalized in GREETING_TRIGGERS:
+                with state_lock:
+                    user_state[sender]["welcomed"] = True
+                send_language_welcome(sender)
+                return
+
+            if not lang:
+                if normalized in {"1", "hindi", "hi"}:
+                    _set_lang(sender, "hi")
+                    send_main_menu(sender, "hi")
+                    return
+                if normalized in {"2", "english", "en"}:
+                    _set_lang(sender, "en")
+                    send_main_menu(sender, "en")
+                    return
+                send_language_welcome(sender)
+                return
+
+            if normalized in {"1", "appointment"}:
+                _handle_menu_action(sender, "appointment", lang)
+                return
+            if normalized in {"2", "enquiry", "inquiry"}:
+                _handle_menu_action(sender, "enquiry", lang)
+                return
+            if normalized in {"3", "status"}:
+                _handle_menu_action(sender, "status", lang)
+                return
+
+            reply = ask_ai(sender, raw_text, lang=lang)
+            send_text_message(sender, reply)
+
+        elif msg_type == "audio":
+            if not lang:
+                send_language_welcome(sender)
+                return
+            audio_id = (msg.get("audio") or {}).get("id")
+            if not audio_id:
+                send_text_message(sender, "Could not read audio attachment.")
+                return
+            audio_bytes, mime = download_media(audio_id)
+            reply = ask_ai_audio(sender, audio_bytes, mime, lang=lang)
+            send_text_message(sender, reply)
+
+        else:
+            msg_text = (
+                "Kripya text, voice note, ya menu buttons ka use karein."
+                if lang == "hi"
+                else "Please send a text message, voice note, or use the menu buttons."
+            )
+            send_text_message(sender, msg_text)
+
+        print(f"TIMING total ({sender}): {time.perf_counter() - t0:.2f}s", flush=True)
+    except Exception as exc:
+        print(f"process_message error: {exc!r}", flush=True)
 
 
 @app.route("/", methods=["GET"])
 def home():
-    return "nowtab WhatsApp Bot is running successfully!", 200
+    return "ABC Clinic WhatsApp Bot is running.", 200
 
 
 @app.route("/webhook", methods=["GET"])
@@ -92,106 +252,30 @@ def verify_webhook():
     token = request.args.get("hub.verify_token")
     challenge = request.args.get("hub.challenge")
 
-    if mode == "subscribe" and token == VERIFY_TOKEN:
-        print("WEBHOOK_VERIFIED", flush=True)
+    if mode == "subscribe" and VERIFY_TOKEN and token == VERIFY_TOKEN:
         return challenge, 200
     return "Verification failed", 403
 
 
-def process_message(msg):
-    t0 = time.perf_counter()
-    try:
-        sender = msg["from"]
-        msg_type = msg.get("type")
-
-        if msg_type == "text":
-            raw_text = msg["text"]["body"].strip()
-            normalized = raw_text.lower()
-
-            with welcome_lock:
-                is_first_time = sender not in welcomed_users
-
-            if is_first_time or normalized in GREETING_TRIGGERS:
-                with welcome_lock:
-                    welcomed_users.add(sender)
-                t1 = time.perf_counter()
-                send_nowtab_list_menu(sender)
-                print(f"TIMING send_list_menu: {time.perf_counter() - t1:.2f}s", flush=True)
-                print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
-                return
-
-            t1 = time.perf_counter()
-            reply = ask_ai(sender, raw_text)
-            print(f"TIMING ask_ai: {time.perf_counter() - t1:.2f}s", flush=True)
-
-        elif msg_type == "interactive":
-            interactive = msg.get("interactive", {})
-            itype = interactive.get("type")
-
-            if itype == "list_reply":
-                row = interactive.get("list_reply", {})
-                prompt = (
-                    f"User selected '{row.get('title')}' ({row.get('id')}). "
-                    "Explain this clearly with one-time setup range (₹10,000–₹20,000 if asked/relevant) "
-                    "and give a clear next step to book a demo."
-                )
-            elif itype == "button_reply":
-                btn = interactive.get("button_reply", {})
-                prompt = (
-                    f"User tapped '{btn.get('title')}' ({btn.get('id')}). "
-                    "Explain this clearly and give a clear next step to book a demo."
-                )
-            else:
-                prompt = "User interacted with menu. Show brief options."
-
-            t1 = time.perf_counter()
-            reply = ask_ai(sender, prompt)
-            print(f"TIMING ask_ai_interactive: {time.perf_counter() - t1:.2f}s", flush=True)
-
-        elif msg_type == "audio":
-            t1 = time.perf_counter()
-            audio_bytes, mime = download_media(msg["audio"]["id"])
-            print(f"TIMING download_media: {time.perf_counter() - t1:.2f}s", flush=True)
-            t2 = time.perf_counter()
-            reply = ask_ai_audio(sender, audio_bytes, mime)
-            print(f"TIMING ask_ai_audio: {time.perf_counter() - t2:.2f}s", flush=True)
-
-        else:
-            reply = "Please send a text message, voice note, or select an option from the menu."
-
-        t3 = time.perf_counter()
-        send_text_message(sender, reply)
-        print(f"TIMING send_text_message: {time.perf_counter() - t3:.2f}s", flush=True)
-        print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
-    except Exception as e:
-        print("error:", repr(e), flush=True)
-
-
 @app.route("/webhook", methods=["POST"])
 def handle_message():
+    raw_body = request.get_data()
+    sig = request.headers.get("X-Hub-Signature-256", "")
+    if not _verify_signature(raw_body, sig):
+        return jsonify({"status": "invalid signature"}), 403
+
     body = request.get_json(silent=True) or {}
-    print("Incoming:", body, flush=True)
-
     try:
-        value = body["entry"][0]["changes"][0]["value"]
-        messages = value.get("messages")
-
-        if messages:
-            msg = messages[0]
-            msg_id = msg.get("id")
-
-            with seen_lock:
-                if msg_id in seen_ids:
-                    print("duplicate, skip", flush=True)
-                    return jsonify({"status": "ok"}), 200
-                seen_ids.add(msg_id)
-                if len(seen_ids) > 1000:
-                    seen_ids.clear()
-                    seen_ids.add(msg_id)
-
-            threading.Thread(target=process_message, args=(msg,), daemon=True).start()
-    except Exception as e:
-        print("error:", repr(e), flush=True)
+        for entry in body.get("entry") or []:
+            for change in entry.get("changes") or []:
+                value = change.get("value") or {}
+                messages = value.get("messages") or []
+                for msg in messages:
+                    if not _mark_seen(msg.get("id")):
+                        continue
+                    executor.submit(process_message, msg)
+    except Exception as exc:
+        print(f"webhook parse error: {exc!r}", flush=True)
 
     return jsonify({"status": "ok"}), 200
 
