@@ -86,16 +86,28 @@ def send_list_menu(
     footer_text: str = "ABC Clinic",
 ):
     """
-    Sends a WhatsApp Interactive List Message.
-    sections format:
-    [
-        {
-            "title": "Section Title",
-            "rows": [{"id": "row_id", "title": "Row Title", "description": "Optional desc"}],
-        }
-    ]
+    Sends a WhatsApp Interactive List Message with Meta length guards.
     """
     url = f"https://graph.facebook.com/{GRAPH_VERSION}/{_phone_number_id()}/messages"
+    safe_sections = []
+    for sec in (sections or [])[:10]:
+        safe_rows = []
+        for row in (sec.get("rows") or [])[:10]:
+            item = {
+                "id": str(row.get("id", ""))[:200],
+                "title": str(row.get("title", ""))[:24],
+            }
+            desc = row.get("description")
+            if desc:
+                item["description"] = str(desc)[:72]
+            safe_rows.append(item)
+
+        safe_sec = {"rows": safe_rows}
+        sec_title = str(sec.get("title", "") or "")[:24].strip()
+        if sec_title:
+            safe_sec["title"] = sec_title
+        safe_sections.append(safe_sec)
+
     payload = {
         "messaging_product": "whatsapp",
         "to": to,
@@ -107,7 +119,7 @@ def send_list_menu(
             "footer": {"text": footer_text[:60]},
             "action": {
                 "button": button_text[:20],
-                "sections": sections[:10],
+                "sections": safe_sections,
             },
         },
     }
