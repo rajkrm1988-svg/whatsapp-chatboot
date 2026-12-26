@@ -77,27 +77,38 @@ def send_text_message(to: str, text: str):
     return _post_with_retry(url, payload)
 
 
-def send_reply_buttons(to: str, body_text: str, buttons: list[tuple[str, str]], footer_text: str = "ABC Clinic"):
-    url = f"https://graph.facebook.com/{GRAPH_VERSION}/{_phone_number_id()}/messages"
-    formatted_buttons = [
+def send_list_menu(
+    to: str,
+    header_text: str,
+    body_text: str,
+    button_text: str,
+    sections: list[dict],
+    footer_text: str = "ABC Clinic",
+):
+    """
+    Sends a WhatsApp Interactive List Message.
+    sections format:
+    [
         {
-            "type": "reply",
-            "reply": {
-                "id": btn_id[:256],
-                "title": title[:20],
-            },
+            "title": "Section Title",
+            "rows": [{"id": "row_id", "title": "Row Title", "description": "Optional desc"}],
         }
-        for btn_id, title in buttons[:3]
     ]
+    """
+    url = f"https://graph.facebook.com/{GRAPH_VERSION}/{_phone_number_id()}/messages"
     payload = {
         "messaging_product": "whatsapp",
         "to": to,
         "type": "interactive",
         "interactive": {
-            "type": "button",
+            "type": "list",
+            "header": {"type": "text", "text": header_text[:60]},
             "body": {"text": body_text[:1024]},
             "footer": {"text": footer_text[:60]},
-            "action": {"buttons": formatted_buttons},
+            "action": {
+                "button": button_text[:20],
+                "sections": sections[:10],
+            },
         },
     }
     return _post_with_retry(url, payload)
