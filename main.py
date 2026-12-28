@@ -1,13 +1,14 @@
 import os
 import time
 import threading
-import requests
+from datetime import datetime, timedelta
 from flask import Flask, request, jsonify
 from ai import ask_ai, ask_ai_audio
-from whatsapp import download_media, send_text_message
+from whatsapp import download_media, send_text_message, send_interactive_payload
 from firebase_db import (
     create_booking,
     get_latest_booking_for_phone,
+    cancel_latest_booking_for_phone,
     get_queue_state,
     get_tokens_ahead,
     today_iso,
@@ -16,120 +17,251 @@ from firebase_db import (
 app = Flask(__name__)
 
 VERIFY_TOKEN = os.environ["VERIFY_TOKEN"]
-WHATSAPP_TOKEN = os.environ["WHATSAPP_TOKEN"]
-PHONE_NUMBER_ID = os.environ["PHONE_NUMBER_ID"]
 
 seen_ids = set()
 seen_lock = threading.Lock()
-welcomed_users = set()
-welcome_lock = threading.Lock()
 
-# Per-user booking draft state: {sender: {"step": "name" | "time", "name": str}}
-booking_sessions = {}
-session_lock = threading.Lock()
+# user_lang: {sender: "hi" | "en"}
+user_lang = {}
+# user_state: {sender: {"step": "lang"|"menu"|"name"|"slot"|"enquiry", "name": str}}
+user_state = {}
+state_lock = threading.Lock()
 
-GREETING_TRIGGERS = {"hi", "hello", "hey", "namaste", "start", "menu"}
+GREETING_TRIGGERS = {"hi", "hello", "hey", "namaste", "start", "menu", "0"}
 
 
-def send_nowtab_list_menu(to_number: str):
-    url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-    headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
-        "Content-Type": "application/json",
+def send_language_menu(to: str):
+    interactive = {
+        "type": "button",
+        "body": {
+            "text": (
+                "*Welcome to ABC CLINIC* 🏥\n\n"
+                "कृपया अपनी भाषा चुनें / Please choose your language:\n"
+                "1️⃣ हिंदी\n"
+                "2️⃣ English"
+            )
+        },
+        "action": {
+            "buttons": [
+                {"type": "reply", "reply": {"id": "lang_hi", "title": "1. हिंदी"}},
+                {"type": "reply", "reply": {"id": "lang_en", "title": "2. English"}},
+            ]
+        },
     }
-    payload = {
-        "messaging_product": "whatsapp",
-        "to": to_number,
-        "type": "interactive",
-        "interactive": {
+    send_interactive_payload(to, interactive)
+
+
+def send_main_menu(to: str, lang: str):
+    if lang == "hi":
+        interactive = {
             "type": "list",
-            "header": {"type": "text", "text": "Welcome to nowtab"},
-            "body": {
-                "text": (
-                    "Smart WhatsApp Booking & AI Queue System.\n"
-                    "Tap below to book a token, check status, or explore plans."
-                )
+            "header": {"type": "text", "text": "ABC CLINIC — मुख्य मेनू"},
+            "body": {"text": "कृपया नीचे से अपनी सेवा चुनें (या 1, 2, 3, 4 लिखें):"},
+            "footer": {"text": "ABC CLINIC"},
+            "action": {
+                "button": "मेनू देखें",
+                "sections": [
+                    {
+                        "title": "सेवाएँ",
+                        "rows": [
+                            {"id": "opt_appointment", "title": "1. अपॉइंटमेंट", "description": "नया टोकन बुक करें"},
+                            {"id": "opt_enquiry", "title": "2. पूछताछ", "description": "समय, डॉक्टर या अन्य जानकारी"},
+                            {"id": "opt_status", "title": "3. टोकन स्थिति", "description": "अपना टोकन और लाइव लाइन देखें"},
+                            {"id": "opt_cancel", "title": "4. रद्द करें", "description": "अपनी बुकिंग कैंसिल करें"},
+                        ],
+                    }
+                ],
             },
-            "footer": {"text": "nowtab • Select an option"},
+        }
+    else:
+        interactive = {
+            "type": "list",
+            "header": {"type": "text", "text": "ABC CLINIC — Main Menu"},
+            "body": {"text": "Please choose a service below (or reply 1, 2, 3, 4):"},
+            "footer": {"text": "ABC CLINIC"},
             "action": {
                 "button": "View Menu",
                 "sections": [
                     {
-                        "title": "Clinic Queue",
+                        "title": "Services",
                         "rows": [
-                            {
-                                "id": "book_token",
-                                "title": "Book Appointment",
-                                "description": "Get your daily token number instantly",
-                            },
-                            {
-                                "id": "check_status",
-                                "title": "Check Token Status",
-                                "description": "See your token & live queue",
-                            },
+                            {"id": "opt_appointment", "title": "1. Appointment", "description": "Book your token instantly"},
+                            {"id": "opt_enquiry", "title": "2. Enquiry", "description": "Timings, fees or clinic info"},
+                            {"id": "opt_status", "title": "3. Status", "description": "Check token & live queue"},
+                            {"id": "opt_cancel", "title": "4. Cancel", "description": "Cancel your latest booking"},
+                        ],
+                    }
+                ],
+            },
+        }
+    send_interactive_payload(to, interactive)
+
+
+def send_slot_menu(to: str, lang: str, patient_name: str):
+    now = datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    tomorrow_dt = now + timedelta(days=1)
+    tomorrow_str = tomorrow_dt.strftime("%Y-%m-%d")
+
+    t_label = now.strftime("%d %b")
+    tm_label = tomorrow_dt.strftime("%d %b")
+
+    if lang == "hi":
+        interactive = {
+            "type": "list",
+            "header": {"type": "text", "text": "तारीख और समय चुनें"},
+            "body": {"text": f"धन्यवाद *{patient_name}*। नीचे से आज या कल का स्लॉट चुनें:"},
+            "footer": {"text": "टाइप करने की ज़रूरत नहीं"},
+            "action": {
+                "button": "स्लॉट चुनें",
+                "sections": [
+                    {
+                        "title": f"आज ({t_label})",
+                        "rows": [
+                            {"id": f"slot|{today_str}|Morning", "title": f"आज - सुबह ({t_label})", "description": "सुबह 9:00 से 1:00"},
+                            {"id": f"slot|{today_str}|Evening", "title": f"आज - शाम ({t_label})", "description": "शाम 5:00 से 9:00"},
                         ],
                     },
                     {
-                        "title": "Automation Plans",
+                        "title": f"कल ({tm_label})",
                         "rows": [
-                            {
-                                "id": "plan_basic",
-                                "title": "Basic Plan",
-                                "description": "Instant welcome flow & FAQ replies",
-                            },
-                            {
-                                "id": "plan_advance",
-                                "title": "Advance Plan",
-                                "description": "Lead capture & booking analytics",
-                            },
-                            {
-                                "id": "plan_premium",
-                                "title": "Premium Plan",
-                                "description": "Voice AI, workflows & live insights",
-                            },
+                            {"id": f"slot|{tomorrow_str}|Morning", "title": f"कल - सुबह ({tm_label})", "description": "सुबह 9:00 से 1:00"},
+                            {"id": f"slot|{tomorrow_str}|Evening", "title": f"कल - शाम ({tm_label})", "description": "शाम 5:00 से 9:00"},
                         ],
                     },
                 ],
             },
-        },
-    }
-    resp = requests.post(url, headers=headers, json=payload, timeout=15)
-    print("list menu status:", resp.status_code, resp.text, flush=True)
+        }
+    else:
+        interactive = {
+            "type": "list",
+            "header": {"type": "text", "text": "Choose Date & Time"},
+            "body": {"text": f"Thanks *{patient_name}*. Select a slot for Today or Tomorrow:"},
+            "footer": {"text": "Tap to confirm — no typing needed"},
+            "action": {
+                "button": "Select Slot",
+                "sections": [
+                    {
+                        "title": f"Today ({t_label})",
+                        "rows": [
+                            {"id": f"slot|{today_str}|Morning", "title": f"Today - Morning ({t_label})", "description": "9:00 AM – 1:00 PM"},
+                            {"id": f"slot|{today_str}|Evening", "title": f"Today - Evening ({t_label})", "description": "5:00 PM – 9:00 PM"},
+                        ],
+                    },
+                    {
+                        "title": f"Tomorrow ({tm_label})",
+                        "rows": [
+                            {"id": f"slot|{tomorrow_str}|Morning", "title": f"Tomorrow - Morning ({tm_label})", "description": "9:00 AM – 1:00 PM"},
+                            {"id": f"slot|{tomorrow_str}|Evening", "title": f"Tomorrow - Evening ({tm_label})", "description": "5:00 PM – 9:00 PM"},
+                        ],
+                    },
+                ],
+            },
+        }
+    send_interactive_payload(to, interactive)
 
 
-def format_status_reply(sender: str) -> str:
+def format_status_reply(sender: str, lang: str) -> str:
     booking = get_latest_booking_for_phone(sender)
     queue = get_queue_state()
     today = today_iso()
 
-    lines = ["*Nowtab Live Status*"]
-    if queue.get("currentDate") == today and queue.get("currentBookingId"):
-        q_state = "Paused" if queue.get("paused") else "Serving"
-        lines.append(f"Now Serving: *Token #{queue.get('currentToken', 1)}* ({q_state})")
-    else:
-        lines.append("Now Serving: *Idle*")
+    has_live = queue.get("currentDate") == today and bool(queue.get("currentBookingId"))
+    if lang == "hi":
+        q_state = "रोकी गई है" if queue.get("paused") else "चल रही है"
+        lines = ["*ABC CLINIC — लाइव टोकन स्थिति*"]
+        lines.append(
+            f"अभी चल रहा टोकन: *#{queue.get('currentToken', 1)}* ({q_state})"
+            if has_live
+            else "अभी चल रहा टोकन: *शुरू नहीं हुआ*"
+        )
+        if booking:
+            st_map = {
+                "Pending": "प्रतीक्षा में (Pending)",
+                "Confirmed": "पुष्ट (Confirmed)",
+                "Completed": "पूर्ण (Completed)",
+                "Cancelled": "रद्द (Cancelled)",
+            }
+            status = booking.get("status", "Pending")
+            lines.append(
+                f"\nआपका टोकन: *#{booking.get('token', 1)}* — {booking.get('name', 'Patient')}\n"
+                f"तारीख: {booking.get('date', today)} | समय: {booking.get('time', 'Morning')}\n"
+                f"स्थिति: *{st_map.get(status, status)}*"
+            )
+            if status in {"Pending", "Confirmed"}:
+                ahead = get_tokens_ahead(booking, queue)
+                if status == "Pending":
+                    lines.append("नोट: रिसेप्शन से पुष्टि होते ही आपका नंबर लाइन में दिखेगा।")
+                else:
+                    lines.append(f"आपसे आगे टोकन: *{ahead}*")
+        else:
+            lines.append("\nइस नंबर से कोई बुकिंग नहीं मिली। नया टोकन लेने के लिए *1* भेजें।")
+        lines.append("\nमेनू के लिए *menu* लिखें।")
+        return "\n".join(lines)
 
+    q_state = "Paused" if queue.get("paused") else "Serving"
+    lines = ["*ABC CLINIC — Live Token Status*"]
+    lines.append(
+        f"Now Serving: *Token #{queue.get('currentToken', 1)}* ({q_state})"
+        if has_live
+        else "Now Serving: *Idle*"
+    )
     if booking:
         status = booking.get("status", "Pending")
         lines.append(
             f"\nYour Booking: *Token #{booking.get('token', 1)}* — {booking.get('name', 'Patient')}\n"
-            f"Date: {booking.get('date', today)} | Time: {booking.get('time', 'Anytime')}\n"
+            f"Date: {booking.get('date', today)} | Time: {booking.get('time', 'Morning')}\n"
             f"Status: *{status}*"
         )
-        if booking.get("date") == today and status in {"Pending", "Confirmed"}:
+        if status in {"Pending", "Confirmed"}:
             ahead = get_tokens_ahead(booking, queue)
             if status == "Pending":
-                lines.append("Note: Reception confirmation pending.")
+                lines.append("Note: Awaiting reception confirmation.")
             else:
                 lines.append(f"Tokens Ahead: *{ahead}*")
     else:
-        lines.append("\nNo booking found for this number yet. Reply *book* to get a token.")
+        lines.append("\nNo booking found for this number. Reply *1* to book an appointment.")
+    lines.append("\nReply *menu* for main menu.")
     return "\n".join(lines)
+
+
+def handle_option(sender: str, option: str, lang: str):
+    if option == "opt_appointment":
+        with state_lock:
+            user_state[sender] = {"step": "name", "name": ""}
+        msg = "कृपया मरीज़ का *पूरा नाम* लिखें:" if lang == "hi" else "Please enter the patient's *full name*:"
+        send_text_message(sender, msg)
+        return
+
+    if option == "opt_enquiry":
+        with state_lock:
+            user_state[sender] = {"step": "enquiry", "name": ""}
+        msg = "कृपया अपना सवाल लिखें या वॉइस नोट भेजें:" if lang == "hi" else "Please type your enquiry or send a voice note:"
+        send_text_message(sender, msg)
+        return
+
+    if option == "opt_status":
+        send_text_message(sender, format_status_reply(sender, lang))
+        return
+
+    if option == "opt_cancel":
+        cancelled = cancel_latest_booking_for_phone(sender)
+        if not cancelled:
+            msg = "रद्द करने के लिए कोई बुकिंग नहीं मिली।" if lang == "hi" else "No booking found to cancel."
+        elif cancelled.get("status") == "Completed":
+            msg = "आपकी पिछली बुकिंग पूरी हो चुकी है, रद्द नहीं की जा सकती।" if lang == "hi" else "Your last booking is already completed."
+        else:
+            msg = (
+                f"✅ आपका *टोकन #{cancelled.get('token')}* ({cancelled.get('date')}) रद्द कर दिया गया है।"
+                if lang == "hi"
+                else f"✅ Your *Token #{cancelled.get('token')}* ({cancelled.get('date')}) has been cancelled."
+            )
+        send_text_message(sender, msg)
 
 
 @app.route("/", methods=["GET"])
 def home():
-    return "nowtab WhatsApp Bot is running successfully!", 200
+    return "ABC CLINIC WhatsApp Bot is running!", 200
 
 
 @app.route("/webhook", methods=["GET"])
@@ -139,7 +271,6 @@ def verify_webhook():
     challenge = request.args.get("hub.challenge")
 
     if mode == "subscribe" and token == VERIFY_TOKEN:
-        print("WEBHOOK_VERIFIED", flush=True)
         return challenge, 200
     return "Verification failed", 403
 
@@ -150,120 +281,125 @@ def process_message(msg):
         sender = msg["from"]
         msg_type = msg.get("type")
 
+        with state_lock:
+            lang = user_lang.get(sender)
+            state = user_state.get(sender, {"step": "lang"})
+
+        # Interactive button / list replies
+        if msg_type == "interactive":
+            interactive = msg.get("interactive", {})
+            itype = interactive.get("type")
+
+            if itype == "button_reply":
+                btn_id = interactive.get("button_reply", {}).get("id", "")
+                if btn_id in {"lang_hi", "lang_en"}:
+                    chosen = "hi" if btn_id == "lang_hi" else "en"
+                    with state_lock:
+                        user_lang[sender] = chosen
+                        user_state[sender] = {"step": "menu"}
+                    send_main_menu(sender, chosen)
+                    return
+
+            if itype == "list_reply":
+                row_id = interactive.get("list_reply", {}).get("id", "")
+                active_lang = lang or "en"
+
+                if row_id.startswith("slot|"):
+                    _, target_date, slot_time = row_id.split("|", 2)
+                    patient_name = state.get("name") or "Patient"
+                    with state_lock:
+                        user_state[sender] = {"step": "menu"}
+
+                    booking = create_booking(sender, patient_name, target_date, slot_time)
+                    if active_lang == "hi":
+                        slot_hi = "सुबह" if slot_time == "Morning" else "शाम"
+                        reply = (
+                            "✅ *अपॉइंटमेंट बुक हो गया है!*\n"
+                            f"टोकन नंबर: *#{booking['token']}*\n"
+                            f"नाम: {booking['name']}\n"
+                            f"तारीख: {booking['date']}\n"
+                            f"समय: {slot_hi}\n\n"
+                            "स्थिति देखने के लिए *3* या *status* भेजें।"
+                        )
+                    else:
+                        reply = (
+                            "✅ *Appointment Booked Successfully!*\n"
+                            f"Token No.: *#{booking['token']}*\n"
+                            f"Name: {booking['name']}\n"
+                            f"Date: {booking['date']}\n"
+                            f"Slot: {booking['time']}\n\n"
+                            "Reply *3* or *status* anytime to check live queue."
+                        )
+                    send_text_message(sender, reply)
+                    return
+
+                if row_id in {"opt_appointment", "opt_enquiry", "opt_status", "opt_cancel"}:
+                    handle_option(sender, row_id, active_lang)
+                    return
+
+            return
+
+        # Text messages
         if msg_type == "text":
             raw_text = msg["text"]["body"].strip()
             normalized = raw_text.lower()
 
-            with session_lock:
-                session = booking_sessions.get(sender)
-
-            if session:
-                if normalized in {"cancel", "exit"}:
-                    with session_lock:
-                        booking_sessions.pop(sender, None)
-                    send_text_message(sender, "Booking cancelled. Send *menu* anytime.")
-                    return
-
-                if session["step"] == "name":
-                    with session_lock:
-                        booking_sessions[sender] = {"step": "time", "name": raw_text}
-                    send_text_message(
-                        sender,
-                        f"Thanks *{raw_text}*. Preferred time kya hai? (e.g. *10:30 AM* or *Evening*)",
-                    )
-                    return
-
-                if session["step"] == "time":
-                    patient_name = session["name"]
-                    with session_lock:
-                        booking_sessions.pop(sender, None)
-
-                    booking = create_booking(sender, patient_name, raw_text)
-                    reply = (
-                        f"Booking Confirmed (Pending Approval)\n"
-                        f"*Token No.: #{booking['token']}*\n"
-                        f"Name: {booking['name']}\n"
-                        f"Date: {booking['date']}\n"
-                        f"Time: {booking['time']}\n\n"
-                        "Reception se confirm hote hi queue mein aa jayega. Status ke liye *status* bhejein."
-                    )
-                    send_text_message(sender, reply)
-                    return
-
-            if normalized in {"book", "appointment", "token"}:
-                with session_lock:
-                    booking_sessions[sender] = {"step": "name", "name": ""}
-                send_text_message(sender, "Appointment booking ke liye apna *poora naam* bhejein:")
+            if normalized in GREETING_TRIGGERS:
+                with state_lock:
+                    user_state[sender] = {"step": "lang"}
+                send_language_menu(sender)
                 return
 
-            if normalized in {"status", "my token", "queue"}:
-                send_text_message(sender, format_status_reply(sender))
+            # Step: Choose language by typing 1 or 2
+            if not lang or state.get("step") == "lang":
+                if normalized in {"1", "hindi", "हिंदी"}:
+                    with state_lock:
+                        user_lang[sender] = "hi"
+                        user_state[sender] = {"step": "menu"}
+                    send_main_menu(sender, "hi")
+                    return
+                if normalized in {"2", "english", "eng"}:
+                    with state_lock:
+                        user_lang[sender] = "en"
+                        user_state[sender] = {"step": "menu"}
+                    send_main_menu(sender, "en")
+                    return
+                send_language_menu(sender)
                 return
 
-            with welcome_lock:
-                is_first_time = sender not in welcomed_users
-
-            if is_first_time or normalized in GREETING_TRIGGERS:
-                with welcome_lock:
-                    welcomed_users.add(sender)
-                t1 = time.perf_counter()
-                send_nowtab_list_menu(sender)
-                print(f"TIMING send_list_menu: {time.perf_counter() - t1:.2f}s", flush=True)
-                print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
+            # Step: Patient Name -> show 2-day Morning/Evening list menu
+            if state.get("step") == "name":
+                with state_lock:
+                    user_state[sender] = {"step": "slot", "name": raw_text}
+                send_slot_menu(sender, lang, raw_text)
                 return
 
-            t1 = time.perf_counter()
-            reply = ask_ai(sender, raw_text)
-            print(f"TIMING ask_ai: {time.perf_counter() - t1:.2f}s", flush=True)
+            # Direct shortcuts from menu or anywhere
+            if normalized in {"1", "appointment", "book", "token"}:
+                handle_option(sender, "opt_appointment", lang)
+                return
+            if normalized in {"2", "enquiry", "enquery", "query"}:
+                handle_option(sender, "opt_enquiry", lang)
+                return
+            if normalized in {"3", "status", "my token", "queue"}:
+                handle_option(sender, "opt_status", lang)
+                return
+            if normalized in {"4", "cancel", "cancle"}:
+                handle_option(sender, "opt_cancel", lang)
+                return
 
-        elif msg_type == "interactive":
-            interactive = msg.get("interactive", {})
-            itype = interactive.get("type")
+            # AI Enquiry answer in user's selected language
+            reply = ask_ai(sender, raw_text, lang=lang)
+            send_text_message(sender, reply)
+            return
 
-            if itype == "list_reply":
-                row = interactive.get("list_reply", {})
-                row_id = row.get("id", "")
-                if row_id == "book_token":
-                    with session_lock:
-                        booking_sessions[sender] = {"step": "name", "name": ""}
-                    send_text_message(sender, "Appointment booking ke liye apna *poora naam* bhejein:")
-                    return
-                if row_id == "check_status":
-                    send_text_message(sender, format_status_reply(sender))
-                    return
-
-                prompt = (
-                    f"User selected '{row.get('title')}' ({row_id}). "
-                    "Explain this clearly with one-time setup range (₹10,000–₹20,000 if asked/relevant) "
-                    "and give a clear next step to book a demo."
-                )
-            elif itype == "button_reply":
-                btn = interactive.get("button_reply", {})
-                prompt = (
-                    f"User tapped '{btn.get('title')}' ({btn.get('id')}). "
-                    "Explain this clearly and give a clear next step to book a demo."
-                )
-            else:
-                prompt = "User interacted with menu. Show brief options."
-
-            t1 = time.perf_counter()
-            reply = ask_ai(sender, prompt)
-            print(f"TIMING ask_ai_interactive: {time.perf_counter() - t1:.2f}s", flush=True)
-
-        elif msg_type == "audio":
-            t1 = time.perf_counter()
+        # Voice notes
+        if msg_type == "audio":
             audio_bytes, mime = download_media(msg["audio"]["id"])
-            print(f"TIMING download_media: {time.perf_counter() - t1:.2f}s", flush=True)
-            t2 = time.perf_counter()
-            reply = ask_ai_audio(sender, audio_bytes, mime)
-            print(f"TIMING ask_ai_audio: {time.perf_counter() - t2:.2f}s", flush=True)
+            reply = ask_ai_audio(sender, audio_bytes, mime, lang=lang or "hi")
+            send_text_message(sender, reply)
+            return
 
-        else:
-            reply = "Please send a text message, voice note, or select an option from the menu."
-
-        t3 = time.perf_counter()
-        send_text_message(sender, reply)
-        print(f"TIMING send_text_message: {time.perf_counter() - t3:.2f}s", flush=True)
         print(f"TIMING total: {time.perf_counter() - t0:.2f}s", flush=True)
     except Exception as e:
         print("error:", repr(e), flush=True)
@@ -272,25 +408,19 @@ def process_message(msg):
 @app.route("/webhook", methods=["POST"])
 def handle_message():
     body = request.get_json(silent=True) or {}
-    print("Incoming:", body, flush=True)
-
     try:
         value = body["entry"][0]["changes"][0]["value"]
         messages = value.get("messages")
-
         if messages:
             msg = messages[0]
             msg_id = msg.get("id")
-
             with seen_lock:
                 if msg_id in seen_ids:
-                    print("duplicate, skip", flush=True)
                     return jsonify({"status": "ok"}), 200
                 seen_ids.add(msg_id)
-                if len(seen_ids) > 1000:
+                if len(seen_ids) > 2000:
                     seen_ids.clear()
                     seen_ids.add(msg_id)
-
             threading.Thread(target=process_message, args=(msg,), daemon=True).start()
     except Exception as e:
         print("error:", repr(e), flush=True)
