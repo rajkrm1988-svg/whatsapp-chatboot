@@ -10,49 +10,42 @@ client = genai.Client(
 
 MODEL = "gemini-3.5-flash-lite"
 
-NOWTAB_MENU = (
-    "Welcome to *Nowtab*\n"
-    "Smart WhatsApp Automation & AI Systems\n\n"
-    "• *Basic* — Automated welcome flow & FAQ menu\n"
-    "• *Advance* — Lead capture & booking analytics dashboard\n"
-    "• *Premium* — Voice AI, custom workflows & live insights\n\n"
-    "Tap *View Menu* below or reply with *1*, *2*, *3*."
-)
-
 SYSTEM_PROMPT = (
-    "You are the official WhatsApp AI concierge for *nowtab*.\n"
-    "Core rules:\n"
-    "1. On first greeting or service inquiry, start with this English welcome menu:\n"
-    f"{NOWTAB_MENU}\n"
-    "2. After the welcome, automatically detect and reply in the exact language the user uses "
-    "(English, Hindi, Hinglish, or regional language). Match voice-note language as well.\n"
-    "3. When the user selects a menu option (such as plan_basic, plan_advance, plan_premium, "
-    "or book_demo), present it like a crisp, attractive WhatsApp card with short bullet lines, "
-    "key deliverables, and transparent one-time setup pricing in the ₹10,000–₹20,000 range "
-    "(no recurring lock-in unless asked).\n"
-    "4. Always end with a clear CTA (book a live demo, share business type, or request a callback).\n"
-    "5. Use WhatsApp formatting (*bold*, single line breaks, clean spacing). Never use **.\n"
-    "6. For appointment booking or token status, guide users to tap 'View Menu' "
-    "or reply 'book' / 'status'. Never invent token numbers."
+    "You are the official WhatsApp assistant for *ABC CLINIC*.\n"
+    "Rules:\n"
+    "1. Reply strictly in the requested language: if the user is in Hindi mode, "
+    "reply ONLY in clean Devanagari script (हिंदी). If in English mode, reply in English.\n"
+    "2. Answer general clinic enquiries concisely (timings: Morning 9:00 AM–1:00 PM, "
+    "Evening 5:00 PM–9:00 PM, address/fee/doctor info if asked politely say reception "
+    "will confirm exact details).\n"
+    "3. Never diagnose diseases or prescribe medicines.\n"
+    "4. Never invent token numbers or booking confirmations.\n"
+    "5. Always keep replies short, WhatsApp-formatted (*bold*), and end with a quick "
+    "hint to send *menu* for Appointment / Status / Cancel."
 )
 
 GEN_CONFIG = types.GenerateContentConfig(
     system_instruction=SYSTEM_PROMPT,
-    max_output_tokens=1200,
+    max_output_tokens=600,
 )
 
 histories = {}
-MAX_MESSAGES = 10
+MAX_MESSAGES = 8
 
 
 def clean_format(text: str) -> str:
     return text.replace("**", "*")
 
 
-def ask_ai(user_id, user_text):
+def ask_ai(user_id, user_text, lang="en"):
     history = histories.setdefault(user_id, [])
+    lang_hint = (
+        "[Reply in Hindi Devanagari script only]\n"
+        if lang == "hi"
+        else "[Reply in English only]\n"
+    )
     contents = history + [
-        types.Content(role="user", parts=[types.Part(text=user_text)])
+        types.Content(role="user", parts=[types.Part(text=lang_hint + user_text)])
     ]
 
     start = time.time()
@@ -73,20 +66,25 @@ def ask_ai(user_id, user_text):
         return answer
     except Exception as e:
         print("ai error:", repr(e), "after", round(time.time() - start, 2), flush=True)
-        return "Temporary issue while responding. Please try again in a moment."
+        return (
+            "अभी जवाब देने में समस्या है, कृपया थोड़ी देर बाद प्रयास करें।"
+            if lang == "hi"
+            else "Temporary issue. Please try again in a moment."
+        )
 
 
-def ask_ai_audio(user_id, audio_bytes, mime_type):
+def ask_ai_audio(user_id, audio_bytes, mime_type, lang="en"):
     history = histories.setdefault(user_id, [])
     audio_part = types.Part.from_bytes(
         data=audio_bytes, mime_type=(mime_type or "audio/ogg").split(";")[0].strip()
     )
+    lang_rule = (
+        "Reply ONLY in Hindi Devanagari script (हिंदी)."
+        if lang == "hi"
+        else "Reply in English."
+    )
     instruction = types.Part(
-        text=(
-            "Listen to this voice message and reply in the exact same language "
-            "the speaker used. Keep it concise, executive, WhatsApp-formatted, "
-            "and end with a clear demo/booking CTA."
-        )
+        text=f"Listen to this patient voice note for ABC CLINIC. {lang_rule} Keep it concise."
     )
     user_content = types.Content(role="user", parts=[audio_part, instruction])
 
@@ -108,4 +106,8 @@ def ask_ai_audio(user_id, audio_bytes, mime_type):
         return answer
     except Exception as e:
         print("ai audio error:", repr(e), "after", round(time.time() - start, 2), flush=True)
-        return "Could not understand the voice note. Please retry or send text."
+        return (
+            "वॉइस नोट समझ नहीं आया, कृपया टेक्स्ट भेजें।"
+            if lang == "hi"
+            else "Could not understand the voice note. Please send text."
+        )
