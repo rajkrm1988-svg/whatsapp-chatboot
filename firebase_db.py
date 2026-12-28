@@ -25,19 +25,38 @@ def _safe_key(raw: str) -> str:
     return re.sub(r"[.#$\[\]/]", "_", raw or "booking")
 
 
+def _fetch_all_bookings() -> dict:
+    res = _session.get(f"{FIREBASE_DB_URL}{BOOKINGS_PATH}.json", timeout=10)
+    res.raise_for_status()
+    data = res.json()
+    return data if isinstance(data, dict) else {}
+
+
 def _get_next_token(target_date: str) -> int:
-    """Fast per-day counter so 500+ bookings/day never scan full DB."""
+    """Atomic-style daily token: always max(counter, existing_bookings) + 1."""
     counter_url = f"{FIREBASE_DB_URL}{COUNTERS_PATH}/{target_date}.json"
     with _token_lock:
-        res = _session.get(counter_url, timeout=8)
-        res.raise_for_status()
-        current = res.json()
+        c_res = _session.get(counter_url, timeout=8)
+        c_res.raise_for_status()
+        current = c_res.json()
         try:
-            current_num = int(current) if current is not None else 0
+            counter_num = int(current) if current is not None else 0
         except (TypeError, ValueError):
-            current_num = 0
+            counter_num = 0
 
-        next_token = current_num + 1
+        existing = _fetch_all_bookings()
+        max_booking_token = 0
+        for item in existing.values():
+            if isinstance(item, dict) and item.get("date") == target_date:
+                try:
+                    t = int(item.get("token", 0))
+                    if t > max_booking_token:
+                        max_booking_token = t
+                except (TypeError, ValueError):
+                    pass
+
+        next_token = max(counter_num, max_booking_token) + 1
+
         put_res = _session.put(counter_url, json=next_token, timeout=8)
         put_res.raise_for_status()
         return next_token
@@ -72,13 +91,6 @@ def create_booking(phone: str, name: str, target_date: str, preferred_time: str)
     )
     put_res.raise_for_status()
     return payload
-
-
-def _fetch_all_bookings() -> dict:
-    res = _session.get(f"{FIREBASE_DB_URL}{BOOKINGS_PATH}.json", timeout=10)
-    res.raise_for_status()
-    data = res.json()
-    return data if isinstance(data, dict) else {}
 
 
 def get_latest_booking_for_phone(phone: str):
