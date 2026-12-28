@@ -29,6 +29,9 @@ state_lock = threading.Lock()
 
 GREETING_TRIGGERS = {"hi", "hello", "hey", "namaste", "start", "menu", "0"}
 
+MORNING_SLOT = "9:00 AM - 1:00 PM"
+EVENING_SLOT = "5:00 PM - 9:00 PM"
+
 
 def send_language_menu(to: str):
     interactive = {
@@ -110,23 +113,39 @@ def send_slot_menu(to: str, lang: str, patient_name: str):
         interactive = {
             "type": "list",
             "header": {"type": "text", "text": "तारीख और समय चुनें"},
-            "body": {"text": f"धन्यवाद *{patient_name}*। नीचे से आज या कल का स्लॉट चुनें:"},
+            "body": {"text": f"धन्यवाद *{patient_name}*। नीचे से आज या कल का समय चुनें:"},
             "footer": {"text": "टाइप करने की ज़रूरत नहीं"},
             "action": {
-                "button": "स्लॉट चुनें",
+                "button": "समय चुनें",
                 "sections": [
                     {
-                        "title": f"आज ({t_label})",
+                        "title": f"आज ({t_label})"[:24],
                         "rows": [
-                            {"id": f"slot|{today_str}|Morning", "title": f"आज - सुबह ({t_label})", "description": "सुबह 9:00 से 1:00"},
-                            {"id": f"slot|{today_str}|Evening", "title": f"आज - शाम ({t_label})", "description": "शाम 5:00 से 9:00"},
+                            {
+                                "id": f"slot|{today_str}|{MORNING_SLOT}",
+                                "title": "आज 9AM-1PM",
+                                "description": f"{t_label} • सुबह {MORNING_SLOT}",
+                            },
+                            {
+                                "id": f"slot|{today_str}|{EVENING_SLOT}",
+                                "title": "आज 5PM-9PM",
+                                "description": f"{t_label} • शाम {EVENING_SLOT}",
+                            },
                         ],
                     },
                     {
-                        "title": f"कल ({tm_label})",
+                        "title": f"कल ({tm_label})"[:24],
                         "rows": [
-                            {"id": f"slot|{tomorrow_str}|Morning", "title": f"कल - सुबह ({tm_label})", "description": "सुबह 9:00 से 1:00"},
-                            {"id": f"slot|{tomorrow_str}|Evening", "title": f"कल - शाम ({tm_label})", "description": "शाम 5:00 से 9:00"},
+                            {
+                                "id": f"slot|{tomorrow_str}|{MORNING_SLOT}",
+                                "title": "कल 9AM-1PM",
+                                "description": f"{tm_label} • सुबह {MORNING_SLOT}",
+                            },
+                            {
+                                "id": f"slot|{tomorrow_str}|{EVENING_SLOT}",
+                                "title": "कल 5PM-9PM",
+                                "description": f"{tm_label} • शाम {EVENING_SLOT}",
+                            },
                         ],
                     },
                 ],
@@ -136,23 +155,39 @@ def send_slot_menu(to: str, lang: str, patient_name: str):
         interactive = {
             "type": "list",
             "header": {"type": "text", "text": "Choose Date & Time"},
-            "body": {"text": f"Thanks *{patient_name}*. Select a slot for Today or Tomorrow:"},
+            "body": {"text": f"Thanks *{patient_name}*. Select Today or Tomorrow slot:"},
             "footer": {"text": "Tap to confirm — no typing needed"},
             "action": {
                 "button": "Select Slot",
                 "sections": [
                     {
-                        "title": f"Today ({t_label})",
+                        "title": f"Today ({t_label})"[:24],
                         "rows": [
-                            {"id": f"slot|{today_str}|Morning", "title": f"Today - Morning ({t_label})", "description": "9:00 AM – 1:00 PM"},
-                            {"id": f"slot|{today_str}|Evening", "title": f"Today - Evening ({t_label})", "description": "5:00 PM – 9:00 PM"},
+                            {
+                                "id": f"slot|{today_str}|{MORNING_SLOT}",
+                                "title": "Today 9AM-1PM",
+                                "description": f"{t_label} • {MORNING_SLOT}",
+                            },
+                            {
+                                "id": f"slot|{today_str}|{EVENING_SLOT}",
+                                "title": "Today 5PM-9PM",
+                                "description": f"{t_label} • {EVENING_SLOT}",
+                            },
                         ],
                     },
                     {
-                        "title": f"Tomorrow ({tm_label})",
+                        "title": f"Tmrw ({tm_label})"[:24],
                         "rows": [
-                            {"id": f"slot|{tomorrow_str}|Morning", "title": f"Tomorrow - Morning ({tm_label})", "description": "9:00 AM – 1:00 PM"},
-                            {"id": f"slot|{tomorrow_str}|Evening", "title": f"Tomorrow - Evening ({tm_label})", "description": "5:00 PM – 9:00 PM"},
+                            {
+                                "id": f"slot|{tomorrow_str}|{MORNING_SLOT}",
+                                "title": "Tmrw 9AM-1PM",
+                                "description": f"{tm_label} • {MORNING_SLOT}",
+                            },
+                            {
+                                "id": f"slot|{tomorrow_str}|{EVENING_SLOT}",
+                                "title": "Tmrw 5PM-9PM",
+                                "description": f"{tm_label} • {EVENING_SLOT}",
+                            },
                         ],
                     },
                 ],
@@ -185,7 +220,7 @@ def format_status_reply(sender: str, lang: str) -> str:
             status = booking.get("status", "Pending")
             lines.append(
                 f"\nआपका टोकन: *#{booking.get('token', 1)}* — {booking.get('name', 'Patient')}\n"
-                f"तारीख: {booking.get('date', today)} | समय: {booking.get('time', 'Morning')}\n"
+                f"तारीख: {booking.get('date', today)} | समय: {booking.get('time', MORNING_SLOT)}\n"
                 f"स्थिति: *{st_map.get(status, status)}*"
             )
             if status in {"Pending", "Confirmed"}:
@@ -210,7 +245,7 @@ def format_status_reply(sender: str, lang: str) -> str:
         status = booking.get("status", "Pending")
         lines.append(
             f"\nYour Booking: *Token #{booking.get('token', 1)}* — {booking.get('name', 'Patient')}\n"
-            f"Date: {booking.get('date', today)} | Time: {booking.get('time', 'Morning')}\n"
+            f"Date: {booking.get('date', today)} | Time: {booking.get('time', MORNING_SLOT)}\n"
             f"Status: *{status}*"
         )
         if status in {"Pending", "Confirmed"}:
@@ -312,13 +347,12 @@ def process_message(msg):
 
                     booking = create_booking(sender, patient_name, target_date, slot_time)
                     if active_lang == "hi":
-                        slot_hi = "सुबह" if slot_time == "Morning" else "शाम"
                         reply = (
                             "✅ *अपॉइंटमेंट बुक हो गया है!*\n"
                             f"टोकन नंबर: *#{booking['token']}*\n"
                             f"नाम: {booking['name']}\n"
                             f"तारीख: {booking['date']}\n"
-                            f"समय: {slot_hi}\n\n"
+                            f"समय: {booking['time']}\n\n"
                             "स्थिति देखने के लिए *3* या *status* भेजें।"
                         )
                     else:
@@ -327,7 +361,7 @@ def process_message(msg):
                             f"Token No.: *#{booking['token']}*\n"
                             f"Name: {booking['name']}\n"
                             f"Date: {booking['date']}\n"
-                            f"Slot: {booking['time']}\n\n"
+                            f"Time: {booking['time']}\n\n"
                             "Reply *3* or *status* anytime to check live queue."
                         )
                     send_text_message(sender, reply)
@@ -367,7 +401,7 @@ def process_message(msg):
                 send_language_menu(sender)
                 return
 
-            # Step: Patient Name -> show 2-day Morning/Evening list menu
+            # Step: Patient Name -> show 2-day AM/PM slot list menu
             if state.get("step") == "name":
                 with state_lock:
                     user_state[sender] = {"step": "slot", "name": raw_text}
